@@ -855,6 +855,21 @@ const __midiEngine = (() => {
     ];
     const CHORD_TEMPLATE_BY_ID = Object.fromEntries(CHORD_TEMPLATES.map((t) => [t.id, t]));
 
+    /**
+     * Chord-defining intervals ("guide tones") that must actually carry weight for a
+     * template to be claimed: the third (or suspended tone) and, for seventh chords,
+     * the seventh. Fifths may be omitted in ordinary voicings, so they are not listed
+     * here except where they define the quality (dim/aug/5). A sonority without a
+     * third is an ambiguous power chord, not a definite maj7 / mMaj7 / dom7.
+     */
+    const CHORD_ESSENTIALS = {
+      maj: [0, 4], min: [0, 3], dim: [0, 3, 6], aug: [0, 4, 8],
+      sus2: [0, 2, 7], sus4: [0, 5, 7], '5': [0, 7],
+      dom7: [0, 4, 10], maj7: [0, 4, 11], min7: [0, 3, 10],
+      m7b5: [0, 3, 6, 10], dim7: [0, 3, 9], mMaj7: [0, 3, 11],
+      aug7: [0, 4, 8, 10], '7sus4': [0, 5, 10],
+    };
+
     function chordSymbol(root, template) {
       return `${pcName(root)}${template.suffix}`;
     }
@@ -948,6 +963,30 @@ const __midiEngine = (() => {
       return { tonic, mode: minor ? 'minor' : 'major' };
     }
 
+    /** Human-readable count of sharps/flats for a MIDI key signature (sf, -7..7). */
+    function keySignatureAccidentals(sf) {
+      if (!Number.isFinite(sf) || sf === 0) return '无升降号';
+      return sf > 0 ? `${sf} 个升号` : `${-sf} 个降号`;
+    }
+
+    /**
+     * Compare a declared MIDI key signature with the statistically detected key.
+     * MIDI key-signature events only encode the set of sharps/flats (sf), so a
+     * declaration of the relative major/minor is the same key signature and must
+     * not be reported as a disagreement.
+     * @returns {'match'|'relative'|'mismatch'|null}
+     */
+    function keySignatureRelation(declared, detected) {
+      if (!declared || !detected) return null;
+      if (detected.tonic === declared.tonic && detected.mode === declared.mode) return 'match';
+      if (detected.mode !== declared.mode) {
+        // Relative minor = relative major − 3 semitones; relative major = relative minor + 3.
+        const relativeTonic = mod12(declared.tonic + (declared.mode === 'major' ? -3 : 3));
+        if (detected.tonic === relativeTonic) return 'relative';
+      }
+      return 'mismatch';
+    }
+
     /**
      * Krumhansl-Schmuckler style key finding from a 12-bin pitch-class histogram.
      * @param {number[]} hist duration-weighted pc weights
@@ -1012,7 +1051,7 @@ const __midiEngine = (() => {
       return hist;
     }
 
-    __exports["mean"] = mean; __exports["std"] = std; __exports["median"] = median; __exports["percentile"] = percentile; __exports["pearson"] = pearson; __exports["modeScale"] = modeScale; __exports["pcSetTemplate"] = pcSetTemplate; __exports["chordSymbol"] = chordSymbol; __exports["isDiatonicChord"] = isDiatonicChord; __exports["diatonicRoots"] = diatonicRoots; __exports["romanNumeral"] = romanNumeral; __exports["keySignatureName"] = keySignatureName; __exports["keySignatureToKey"] = keySignatureToKey; __exports["detectKeyFromHistogram"] = detectKeyFromHistogram; __exports["pitchClassHistogram"] = pitchClassHistogram; __exports["PC_NAMES"] = PC_NAMES; __exports["PC_NAMES_FLAT"] = PC_NAMES_FLAT; __exports["MAJOR_SCALE"] = MAJOR_SCALE; __exports["MINOR_SCALE"] = MINOR_SCALE; __exports["mod12"] = mod12; __exports["pcName"] = pcName; __exports["midiName"] = midiName; __exports["KK_MAJOR"] = KK_MAJOR; __exports["KK_MINOR"] = KK_MINOR; __exports["clamp"] = clamp; __exports["round3"] = round3; __exports["round4"] = round4; __exports["CHORD_TEMPLATES"] = CHORD_TEMPLATES; __exports["CHORD_TEMPLATE_BY_ID"] = CHORD_TEMPLATE_BY_ID;
+    __exports["mean"] = mean; __exports["std"] = std; __exports["median"] = median; __exports["percentile"] = percentile; __exports["pearson"] = pearson; __exports["modeScale"] = modeScale; __exports["pcSetTemplate"] = pcSetTemplate; __exports["chordSymbol"] = chordSymbol; __exports["isDiatonicChord"] = isDiatonicChord; __exports["diatonicRoots"] = diatonicRoots; __exports["romanNumeral"] = romanNumeral; __exports["keySignatureName"] = keySignatureName; __exports["keySignatureToKey"] = keySignatureToKey; __exports["keySignatureAccidentals"] = keySignatureAccidentals; __exports["keySignatureRelation"] = keySignatureRelation; __exports["detectKeyFromHistogram"] = detectKeyFromHistogram; __exports["pitchClassHistogram"] = pitchClassHistogram; __exports["PC_NAMES"] = PC_NAMES; __exports["PC_NAMES_FLAT"] = PC_NAMES_FLAT; __exports["MAJOR_SCALE"] = MAJOR_SCALE; __exports["MINOR_SCALE"] = MINOR_SCALE; __exports["mod12"] = mod12; __exports["pcName"] = pcName; __exports["midiName"] = midiName; __exports["KK_MAJOR"] = KK_MAJOR; __exports["KK_MINOR"] = KK_MINOR; __exports["clamp"] = clamp; __exports["round3"] = round3; __exports["round4"] = round4; __exports["CHORD_TEMPLATES"] = CHORD_TEMPLATES; __exports["CHORD_TEMPLATE_BY_ID"] = CHORD_TEMPLATE_BY_ID; __exports["CHORD_ESSENTIALS"] = CHORD_ESSENTIALS;
   };
   // ---- lib/harmony.js ----
   __modules["harmony.js"] = function (__exports, __require) {
@@ -1022,7 +1061,14 @@ const __midiEngine = (() => {
      * roman numerals, cadences, secondary dominants, borrowing, pedal points,
      * progression loops, bass relation and arpeggiated texture.
      */
-    const { PC_NAMES, mod12, pcName, round3, round4, CHORD_TEMPLATES, CHORD_TEMPLATE_BY_ID, chordSymbol, romanNumeral, isDiatonicChord, diatonicRoots, modeScale } = __require("theory.js");
+    const { PC_NAMES, mod12, pcName, round3, round4, CHORD_TEMPLATES, CHORD_TEMPLATE_BY_ID, CHORD_ESSENTIALS, chordSymbol, romanNumeral, isDiatonicChord, diatonicRoots, modeScale } = __require("theory.js");
+
+    /** A chord tone counts as sounding only above this share of the slot's total weight. */
+    const TONE_PRESENT_RATIO = 0.06;
+    /** Chromatic-function labels need a sonority that lasts at least this many beats… */
+    const CHROMATIC_MIN_BEATS = 1;
+    /** …and fits its template at least this well (segment confidence, 0..1). */
+    const CHROMATIC_MIN_CONFIDENCE = 0.55;
 
     /**
      * Build the beat grid with active notes, pitch-class weights and a chord guess
@@ -1120,14 +1166,20 @@ const __midiEngine = (() => {
       if (!(totalW >= 0.25)) return null;
       let best = null;
       for (const tpl of CHORD_TEMPLATES) {
+        // Guide tones other than the root (third / suspended tone / seventh) must be present.
+        const guideTones = (CHORD_ESSENTIALS[tpl.id] || tpl.pcs).filter((iv) => iv !== 0);
         for (let root = 0; root < 12; root++) {
           // The root normally sounds; rootless voicings are reported as N.C. rather than guessed wildly.
           if (pcWeights[root] < totalW * 0.04) continue;
+          // Without this gate a sus2/5 sonority (F#–C#–E#) could be reported as F#maj7:
+          // the missing third was only lightly penalised, and the maj7 template won because
+          // it covered the observed tones. A chord is not named after tones it never sounded.
+          if (!guideTones.every((iv) => pcWeights[mod12(root + iv)] >= totalW * TONE_PRESENT_RATIO)) continue;
           let inside = 0, missing = 0;
           for (const iv of tpl.pcs) {
             const pc = mod12(root + iv);
             inside += pcWeights[pc];
-            if (pcWeights[pc] < totalW * 0.06) missing++;
+            if (pcWeights[pc] < totalW * TONE_PRESENT_RATIO) missing++;
           }
           const outside = Math.max(0, totalW - inside);
           let score = inside / totalW - 0.6 * (outside / totalW) - 0.1 * (missing / tpl.pcs.length);
@@ -1288,30 +1340,52 @@ const __midiEngine = (() => {
       const secondary = [];
       const borrowed = [];
       const diatonic = diatonicRoots(key.tonic, key.mode);
+      // Diatonic pitch-class set, using the same convention as isDiatonicChord()
+      // (the harmonic-minor leading tone is native to a minor key).
+      const nativeSet = new Set(modeScale(key.mode).map((i) => mod12(key.tonic + i)));
+      if (key.mode === 'minor') nativeSet.add(mod12(key.tonic + 11));
       const parallelMode = key.mode === 'major' ? 'minor' : 'major';
       const parallelSet = new Set(modeScale(parallelMode).map((i) => mod12(key.tonic + i)));
+      // Does a pitch class actually sound (>= TONE_PRESENT_RATIO of a beat slot) anywhere in the segment?
+      const toneSoundsInSegment = (seg, pc) => {
+        for (let k = seg._startSlot; k <= seg._endSlot; k++) {
+          const s = slots[k];
+          if (s && s.totalW > 0 && s.weights[pc] >= s.totalW * TONE_PRESENT_RATIO) return true;
+        }
+        return false;
+      };
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
         const tpl = templateOf(seg.templateId);
         if (isDiatonicChord(seg.root, tpl, key.tonic, key.mode)) continue;
+        // A single fleeting / low-confidence slot is not enough evidence for a functional label.
+        if (!(seg.durationBeats >= CHROMATIC_MIN_BEATS - 1e-9) || !(seg.confidence >= CHROMATIC_MIN_CONFIDENCE)) continue;
         const next = segments[i + 1];
-        // secondary dominant
+        // secondary dominant: only when it is actually followed by its target chord.
+        // Claiming "V7/VII" for a chord that never resolves to VII (and is already spelled IV7)
+        // is a contradictory double label; unresolved chromatic dominants stay unlabelled.
         if (['maj', 'dom7', 'aug7'].includes(seg.templateId)) {
           const target = mod12(seg.root + 5);
           if (target !== key.tonic && diatonic.has(target) && target !== seg.root) {
             const resolved = !!next && next._startSlot === seg._endSlot + 1 && next.root === target;
-            const tr = targetRoman(target, key);
-            secondary.push({
-              bar: seg.startBar, chord: seg.name, roman: seg.roman,
-              label: `${seg.templateId === 'dom7' ? 'V7' : 'V'}/${tr} 副属和弦`,
-              target, targetRoman: tr, resolved, next: next && next._startSlot === seg._endSlot + 1 ? next.name : null,
-              confidence: resolved ? 0.8 : 0.5,
-            });
+            if (resolved) {
+              const tr = targetRoman(target, key);
+              const domLabel = seg.templateId === 'dom7' ? 'V7' : seg.templateId === 'aug7' ? 'V+7' : 'V';
+              secondary.push({
+                bar: seg.startBar, chord: seg.name, roman: seg.roman,
+                label: `${domLabel}/${tr} 副属和弦`,
+                target, targetRoman: tr, resolved: true, next: next.name,
+                confidence: 0.8,
+              });
+            }
           }
         }
-        // borrowed from the parallel mode
+        // borrowed from the parallel mode: the borrowed (non-native) tones must really sound,
+        // not merely belong to the template's full pitch-class set on paper.
         const tones = tpl.pcs.map((iv) => mod12(seg.root + iv));
-        if (parallelSet.has(seg.root) && tones.every((pc) => parallelSet.has(pc))) {
+        const outsideTones = tones.filter((pc) => !nativeSet.has(pc));
+        if (outsideTones.length && outsideTones.every((pc) => toneSoundsInSegment(seg, pc))
+          && parallelSet.has(seg.root) && tones.every((pc) => parallelSet.has(pc))) {
           borrowed.push({
             bar: seg.startBar, chord: seg.name, roman: seg.roman,
             label: key.mode === 'major' ? '借用和弦（同主音小调/调式交替）' : '借用和弦（同主音大调）',
@@ -1461,7 +1535,7 @@ const __midiEngine = (() => {
   __modules["key.js"] = function (__exports, __require) {
     'use strict';
     /** Global key detection and a sliding-window key timeline (rough modulation hints). */
-    const { pitchClassHistogram, detectKeyFromHistogram, keySignatureToKey, keySignatureName, pcName, round3 } = __require("theory.js");
+    const { pitchClassHistogram, detectKeyFromHistogram, keySignatureToKey, keySignatureName, keySignatureRelation, pcName, round3 } = __require("theory.js");
 
     function analyzeGlobalKey(ctx) {
       const { nonDrums, timing, slotData } = ctx;
@@ -1483,16 +1557,17 @@ const __midiEngine = (() => {
       }
       ctx.key = result;
       ctx.keyHistogram = hist;
-      let declaredMismatch = false;
-      if (result && declared) {
-        declaredMismatch = !(result.tonic === declared.tonic && result.mode === declared.mode);
-      }
+      // 'match' (same tonic+mode) / 'relative' (same key signature, e.g. declared A major
+      // for a detected F# minor) / 'mismatch'. Only the last one is a real disagreement.
+      const declaredRelation = result && declared ? keySignatureRelation(declared, result) : null;
+      const declaredMismatch = declaredRelation === 'mismatch';
       return result ? {
         ...result,
         pitchClassHistogram: hist.map((v) => round3(v)),
         declared,
+        declaredRelation,
         declaredMismatch,
-      } : { name: null, declared, declaredMismatch: false, reason: '没有任何非鼓音符，无法判定调性' };
+      } : { name: null, declared, declaredRelation: null, declaredMismatch: false, reason: '没有任何非鼓音符，无法判定调性' };
     }
 
     /**
@@ -2453,7 +2528,7 @@ const __midiEngine = (() => {
      * Every sentence is phrased as a tendency / clue where it is heuristic;
      * numbers quoted are real outputs of the analysis.
      */
-    const { round3 } = __require("theory.js");
+    const { round3, keySignatureAccidentals } = __require("theory.js");
 
     const CADENCE_LABEL = {
       authentic: '正格终止 V→I（根位）',
@@ -2480,8 +2555,11 @@ const __midiEngine = (() => {
         }
         add('调性', t, key.confidence);
         if (key.declared) {
-          if (key.declaredMismatch) {
+          const rel = key.declaredRelation || (key.declaredMismatch ? 'mismatch' : 'match');
+          if (rel === 'mismatch') {
             add('调性', `文件内声明的调号为 ${key.declared.name}，与按音高分布判定的 ${key.name} 不一致：可能是移调记谱、调号未更新，或判定错误（以听感为准）。`);
+          } else if (rel === 'relative') {
+            add('调性', `文件内声明的调号为 ${key.declared.name}，与判定 ${key.name} 是关系大小调，共用同一调号（${keySignatureAccidentals(key.declared.sharpsFlats)}），互不矛盾；MIDI 调号只记录升降号，大调/小调色彩以统计倾向和听感为准。`);
           } else {
             add('调性', `文件内声明调号 ${key.declared.name}，与统计倾向一致（这不能证明判定正确，只说明互不矛盾）。`);
           }
@@ -2515,8 +2593,8 @@ const __midiEngine = (() => {
           add('和声', `终止式线索：${parts.join('；')}。`, Math.min(0.8, Math.max(...harmony.cadences.map((c) => c.confidence || 0.5))));
         }
         if (harmony.secondaryDominants && harmony.secondaryDominants.length) {
-          const ex = harmony.secondaryDominants.slice(0, 3).map((s) => `第 ${s.bar} 小节 ${s.chord}（${s.label}，${s.resolved ? '随后进行到 ' + s.next : '未观察到解决'}）`);
-          add('和声', `副属和弦线索 ${harmony.secondaryDominants.length} 处：${ex.join('；')}。`, 0.6);
+          const ex = harmony.secondaryDominants.slice(0, 3).map((s) => `第 ${s.bar} 小节 ${s.chord}（${s.label}，随后进行到 ${s.next}）`);
+          add('和声', `副属和弦线索 ${harmony.secondaryDominants.length} 处（均已观察到解决）：${ex.join('；')}。`, 0.6);
         }
         if (harmony.borrowedChords && harmony.borrowedChords.length) {
           const ex = harmony.borrowedChords.slice(0, 3).map((s) => `第 ${s.bar} 小节 ${s.chord}（${s.label}）`);
@@ -2647,7 +2725,7 @@ const __midiEngine = (() => {
     const { buildDiagnostics } = __require("diagnostics.js");
     const { buildFindings } = __require("findings.js");
 
-    const ANALYSIS_VERSION = '1.0.0';
+    const ANALYSIS_VERSION = '1.1.0';
 
     function annotate(notes, timing) {
       const ppq = timing.ppq;
@@ -2840,7 +2918,7 @@ const __midiEngine = (() => {
      * Pure function: (analysis, { detail, sections, maxChars }) -> string.
      * No fs / host dependencies, so it can be unit-tested and reused outside DSH.
      */
-    const { pcName, midiName } = __require("theory.js");
+    const { pcName, midiName, keySignatureAccidentals } = __require("theory.js");
 
     const REPORT_SECTIONS = ['key', 'harmony', 'melody', 'rhythm', 'tracks', 'form', 'data'];
 
@@ -2942,8 +3020,14 @@ const __midiEngine = (() => {
         out.push(`- 候选排序：${k.candidates.map((c) => `${c.name} ${c.score}`).join(' · ')}`);
       }
       if (k.declared) {
-        if (k.declaredMismatch) out.push(`- 文件声明调号：${k.declared.name} —— 与统计倾向不一致（可能是移调记谱、调号未更新或判定误差，以听感为准）。`);
-        else out.push(`- 文件声明调号：${k.declared.name} —— 与统计倾向一致（仅表示互不矛盾，不能证明判定正确）。`);
+        const rel = k.declaredRelation || (k.declaredMismatch ? 'mismatch' : 'match');
+        if (rel === 'mismatch') {
+          out.push(`- 文件声明调号：${k.declared.name} —— 与统计倾向不一致（可能是移调记谱、调号未更新或判定误差，以听感为准）。`);
+        } else if (rel === 'relative') {
+          out.push(`- 文件声明调号：${k.declared.name} —— 与统计倾向 ${k.name} 是关系大小调，共用同一调号（${keySignatureAccidentals(k.declared.sharpsFlats)}），互不矛盾。MIDI 调号元事件只记录升降号、不区分关系大小调，大小调色彩以音高统计倾向和听感为准。`);
+        } else {
+          out.push(`- 文件声明调号：${k.declared.name} —— 与统计倾向一致（仅表示互不矛盾，不能证明判定正确）。`);
+        }
       } else {
         out.push('- 文件未声明调号（无 key signature 元事件）。');
       }
@@ -3015,13 +3099,16 @@ const __midiEngine = (() => {
       }
       if (h.secondaryDominants && h.secondaryDominants.length) {
         const lim = full ? 20 : 5;
-        const items = h.secondaryDominants.slice(0, lim).map((s) => `第 ${s.bar} 小节 ${s.chord}（${s.label}${s.resolved ? '，随后进行到 ' + s.next : '，未观察到解决'}）`);
-        out.push(`- 副属和弦线索（${h.secondaryDominants.length} 处）：${items.join('；')}${h.secondaryDominants.length > lim ? ' …' : ''}。`);
+        const items = h.secondaryDominants.slice(0, lim).map((s) => `第 ${s.bar} 小节 ${s.chord}（${s.label}，随后进行到 ${s.next}）`);
+        out.push(`- 副属和弦线索（${h.secondaryDominants.length} 处，均已观察到解决）：${items.join('；')}${h.secondaryDominants.length > lim ? ' …' : ''}。`);
       }
       if (h.borrowedChords && h.borrowedChords.length) {
         const lim = full ? 20 : 5;
         const items = h.borrowedChords.slice(0, lim).map((s) => `第 ${s.bar} 小节 ${s.chord}（${s.label}）`);
         out.push(`- 调式交替/借用和弦线索（${h.borrowedChords.length} 处）：${items.join('；')}${h.borrowedChords.length > lim ? ' …' : ''}。`);
+      }
+      if (segs.length) {
+        out.push('- 标注口径：和弦名为逐拍音组的启发式拟合，模板的判别音（三音/挂留音/七音等）须实际发声；副属仅计入紧接解决到目标和弦的情形，借用仅计入变化音确实发声的情形，未解决的属七变化和弦不贴副属标签。');
       }
       if (h.pedalPoints && h.pedalPoints.length) {
         const lim = full ? 10 : 3;

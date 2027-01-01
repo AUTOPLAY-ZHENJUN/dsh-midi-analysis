@@ -13,8 +13,10 @@ import { parseSmf, buildTiming } from '../lib/smf.js';
 import { MidiError } from '../lib/errors.js';
 import {
   makeCMajor, makeAMinor, makeMeterChange, makeTempoChange, makeSustain, makeRunningStatus,
-  makeDrumOnly, makePianoPoly, makeTruncated,
+  makeDrumOnly, makePianoPoly, makeTruncated, makeFSharpMinorRelative, makeChromaticProgressions,
 } from './fixtures.mjs';
+import { detectChord, analyzeHarmony } from '../lib/harmony.js';
+import { keySignatureRelation, keySignatureAccidentals } from '../lib/theory.js';
 
 let passed = 0, failed = 0;
 const failures = [];
@@ -384,6 +386,176 @@ await testAsync('io errors are classified; truncated MIDI still renders; abort i
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Key-signature relation + chord-labelling guards (regression tests)
+// ---------------------------------------------------------------------------
+function weightsOf(pcs) {
+  const w = new Float64Array(12);
+  for (const pc of pcs) w[pc] += 1;
+  return w;
+}
+
+/** Build a minimal harmony ctx directly from per-chord specs (one slot per chord). */
+function synthHarmonyCtx(key, chords) {
+  const ppq = 480;
+  const slotData = chords.map((c, i) => {
+    const weights = weightsOf(c.sounding);
+    return {
+      i, bar: i + 1, beat: 1, startTick: i * ppq, endTick: (i + 1) * ppq, beats: c.beats ?? 1,
+      weights, totalW: c.sounding.length, bassPc: c.bassPc ?? c.root, pcs: new Set(c.sounding).size,
+      distinctOnsets: c.sounding.length, onsetSpread: 0,
+      chord: { root: c.root, templateId: c.templateId, symbol: '', name: c.name ?? '', score: c.score ?? 0.9 },
+    };
+  });
+  return {
+    slotData, key, timing: { ppq, bars: chords.map((_, i) => ({ startTick: i * ppq, endTick: (i + 1) * ppq })) },
+    melodyPhraseEndBars: new Set(),
+  };
+}
+
+console.log('\n[7] Key-signature relation & chord-labelling guards');
+
+test('keySignatureRelation: relative major/minor is "relative", only other keys are "mismatch"', () => {
+  const aMajor = { tonic: 9, mode: 'major' }, fsMinor = { tonic: 6, mode: 'minor' };
+  assert.equal(keySignatureRelation(aMajor, fsMinor), 'relative');
+  assert.equal(keySignatureRelation(fsMinor, aMajor), 'relative');
+  assert.equal(keySignatureRelation({ tonic: 0, mode: 'major' }, { tonic: 9, mode: 'minor' }), 'relative');
+  assert.equal(keySignatureRelation({ tonic: 3, mode: 'major' }, { tonic: 0, mode: 'minor' }), 'relative');
+  assert.equal(keySignatureRelation({ tonic: 0, mode: 'major' }, { tonic: 0, mode: 'major' }), 'match');
+  assert.equal(keySignatureRelation({ tonic: 9, mode: 'minor' }, { tonic: 9, mode: 'minor' }), 'match');
+  assert.equal(keySignatureRelation({ tonic: 0, mode: 'major' }, { tonic: 7, mode: 'major' }), 'mismatch');
+  assert.equal(keySignatureRelation({ tonic: 3, mode: 'major' }, { tonic: 9, mode: 'minor' }), 'mismatch');
+  assert.equal(keySignatureRelation({ tonic: 6, mode: 'minor' }, { tonic: 6, mode: 'major' }), 'mismatch');
+  assert.equal(keySignatureRelation(aMajor, null), null);
+});
+
+test('keySignatureAccidentals: sharps / flats / none', () => {
+  assert.equal(keySignatureAccidentals(0), '无升降号');
+  assert.equal(keySignatureAccidentals(3), '3 个升号');
+  assert.equal(keySignatureAccidentals(-2), '2 个降号');
+});
+
+test('declared A major + detected F# minor is reported as relative, never as a mismatch', () => {
+  const a = analyzeMidi(makeFSharpMinorRelative());
+  assert.equal(a.key.name, 'F# minor', `detected key was ${a.key.name}`);
+  assert.ok(a.key.declared, 'declared key signature should be present');
+  assert.equal(a.key.declared.name, 'A major');
+  assert.equal(a.key.declaredRelation, 'relative');
+  assert.equal(a.key.declaredMismatch, false);
+  const rep = renderReport(a, { detail: 'full', sections: 'key' });
+  assert.ok(rep.includes('关系大小调'), 'report should explain the relative-key relation');
+  assert.ok(rep.includes('3 个升号'), 'report should name the shared key signature');
+  assert.ok(!rep.includes('不一致'), 'relative major/minor must not be reported as inconsistent');
+  assert.ok(Array.isArray(a.findings) && a.findings.length > 0, 'findings should be a non-empty array');
+  const keyFinding = a.findings.find((x) => x.topic === '调性' && x.text.includes('关系大小调'));
+  assert.ok(keyFinding, 'findings should mention the relative relation');
+  assert.ok(!a.findings.some((x) => x.topic === '调性' && x.text.includes('不一致')), 'findings must not claim inconsistency');
+});
+
+test('a real mismatch (declared C major, detected with three sharps worth of accidentals) still reports mismatch', () => {
+  // Guard against over-correcting: only the relative pair is downgraded; other key differences remain mismatches.
+  const declared = { name: 'C major', tonic: 0, mode: 'major', sharpsFlats: 0 };
+  const detected = { tonic: 6, mode: 'minor' }; // F# minor vs declared A major is relative; C major vs F# minor is not
+  assert.equal(keySignatureRelation(declared, detected), 'mismatch');
+});
+
+test('detectChord: a chord is not named after a guide tone that never sounds', () => {
+  // F# + C# + E#(=F): the major third A# is absent → must not be called F#maj7 (the DNA "muI7" bug).
+  const noThird = detectChord(weightsOf([6, 1, 5]), 3, 6);
+  assert.ok(noThird, 'a power-chord sonority should still be labelled');
+  assert.notEqual(noThird.tpl.id, 'maj7');
+  assert.equal(noThird.tpl.id, '5');
+  assert.equal(noThird.root, 6);
+  // Same with the minor third present: F#–A–C#–E# is F#m(maj7), not F#maj7.
+  assert.equal(detectChord(weightsOf([6, 9, 1, 5]), 4, 6).tpl.id, 'mMaj7');
+  // With the major third actually sounding: F#–A#–C#–E# is F#maj7.
+  assert.equal(detectChord(weightsOf([6, 10, 1, 5]), 4, 6).tpl.id, 'maj7');
+  // B + F# + A (no D#): a dominant seventh needs its major third, so this is not B7.
+  const noThirdDom = detectChord(weightsOf([11, 6, 9]), 3, 11);
+  assert.ok(noThirdDom);
+  assert.notEqual(noThirdDom.tpl.id, 'dom7');
+  assert.equal(noThirdDom.tpl.id, '5');
+});
+
+test('borrowed-chord label requires the altered tones to actually sound (major key)', () => {
+  // Eb + G only: the template "maj" is detected, but Bb (the minor third of C minor) never sounds.
+  const dyad = detectChord(weightsOf([3, 7]), 2, 3);
+  assert.ok(dyad);
+  assert.equal(dyad.tpl.id, 'maj');
+  const partial = analyzeHarmony(synthHarmonyCtx({ tonic: 0, mode: 'major' }, [
+    { root: 3, templateId: 'maj', sounding: [3, 7], symbol: 'Eb', name: 'Eb' },
+  ]));
+  assert.equal(partial.borrowedChords.length, 0, 'a chord voicing without the borrowed tone must not be called borrowed');
+  // Full Eb–G–Bb triad: the Bb sounds, so the borrowed label is justified.
+  const full = analyzeHarmony(synthHarmonyCtx({ tonic: 0, mode: 'major' }, [
+    { root: 3, templateId: 'maj', sounding: [3, 7, 10], symbol: 'Eb', name: 'Eb' },
+  ]));
+  assert.equal(full.borrowedChords.length, 1);
+  assert.ok(full.borrowedChords[0].label.includes('同主音小调'));
+});
+
+test('borrowed-chord label requires the altered tones to actually sound (minor key, DNA muI7 case)', () => {
+  // F# minor, claim F#maj7: the only non-native tone is A#. Never sounded → no borrowed label.
+  const absent = analyzeHarmony(synthHarmonyCtx({ tonic: 6, mode: 'minor' }, [
+    { root: 6, templateId: 'maj7', sounding: [6, 1, 5], symbol: 'muI7', name: 'muI7' },
+  ]));
+  assert.equal(absent.borrowedChords.length, 0);
+  // A# actually sounded (F#–A#–C#–E#) → it is the parallel-major tonic, so the borrowed label is justified.
+  const present = analyzeHarmony(synthHarmonyCtx({ tonic: 6, mode: 'minor' }, [
+    { root: 6, templateId: 'maj7', sounding: [6, 10, 1, 5], symbol: 'muI7', name: 'F#maj7' },
+  ]));
+  assert.equal(present.borrowedChords.length, 1);
+  assert.ok(present.borrowedChords[0].label.includes('同主音大调'));
+});
+
+test('chromatic labels need a sustained, confident chord (no fleeting/low-score slot)', () => {
+  const short = analyzeHarmony(synthHarmonyCtx({ tonic: 6, mode: 'minor' }, [
+    { root: 6, templateId: 'maj7', sounding: [6, 10, 1, 5], beats: 0.5, score: 0.9 },
+  ]));
+  assert.equal(short.borrowedChords.length, 0, 'half-beat passing sonority must not be labelled');
+  const weak = analyzeHarmony(synthHarmonyCtx({ tonic: 6, mode: 'minor' }, [
+    { root: 6, templateId: 'maj7', sounding: [6, 10, 1, 5], beats: 2, score: 0.4 },
+  ]));
+  assert.equal(weak.borrowedChords.length, 0, 'low-confidence fit must not be labelled');
+});
+
+test('secondary dominant is labelled only when it resolves to its target', () => {
+  const d7 = { root: 2, templateId: 'dom7', sounding: [2, 6, 9, 0], symbol: 'D7', name: 'D7' };
+  const resolved = analyzeHarmony(synthHarmonyCtx({ tonic: 0, mode: 'major' }, [
+    d7, { root: 7, templateId: 'maj', sounding: [7, 11, 2], symbol: 'G', name: 'G' },
+  ]));
+  assert.equal(resolved.secondaryDominants.length, 1);
+  assert.equal(resolved.secondaryDominants[0].chord, 'D7');
+  assert.equal(resolved.secondaryDominants[0].label, 'V7/V 副属和弦');
+  assert.equal(resolved.secondaryDominants[0].next, 'G');
+  assert.equal(resolved.secondaryDominants[0].targetRoman, 'V');
+  assert.equal(resolved.secondaryDominants[0].resolved, true);
+  const unresolved = analyzeHarmony(synthHarmonyCtx({ tonic: 0, mode: 'major' }, [
+    d7, { root: 0, templateId: 'maj', sounding: [0, 4, 7], symbol: 'C', name: 'C' },
+  ]));
+  assert.equal(unresolved.secondaryDominants.length, 0, 'an unresolved dominant must not be tagged as a secondary dominant');
+  // No next chord at all: also unresolved.
+  const dangling = analyzeHarmony(synthHarmonyCtx({ tonic: 0, mode: 'major' }, [d7]));
+  assert.equal(dangling.secondaryDominants.length, 0);
+});
+
+test('end-to-end chromatic fixture: D7→G labelled and resolved, A7→F not labelled at all', () => {
+  const a = analyzeMidi(makeChromaticProgressions());
+  assert.equal(a.key.name, 'C major', `detected key was ${a.key.name}`);
+  const sec = a.harmony.secondaryDominants;
+  assert.deepEqual(sec.map((s) => s.chord), ['D7'], `unexpected secondary dominants: ${JSON.stringify(sec)}`);
+  assert.equal(sec[0].label, 'V7/V 副属和弦');
+  assert.equal(sec[0].next, 'G');
+  assert.equal(sec[0].targetRoman, 'V');
+  assert.ok(!a.harmony.borrowedChords.some((b) => b.chord === 'D7' || b.chord === 'A7'), 'dominants listed as secondary must not also get a borrowed label');
+  assert.ok(!a.harmony.segments.some((s) => s.roman === 'V7/VII'), 'A7 must not be double-labelled as V7/VII');
+  const rep = renderReport(a, { detail: 'full', sections: 'harmony' });
+  assert.ok(rep.includes('副属和弦线索（1 处，均已观察到解决）'));
+  assert.ok(!rep.includes('未观察到解决'));
+  assert.ok(rep.includes('随后进行到 G'));
+  assert.ok(rep.includes('标注口径'));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
