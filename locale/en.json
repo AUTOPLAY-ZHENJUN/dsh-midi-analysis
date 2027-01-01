@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MIDI analysis",
+    "description": "Adds the midi_analyze tool and a sidebar entry \"MIDI Analysis\": pick a local .mid/.midi file in the browser to inspect key and modulation clues, chord progression, melody extraction, rhythm and texture, tracks and programs, form, and reliability. Local read-only computation with no network access and no file uploads. Disabled by default; enable this plugin in the Plugins panel to register the tool and show the sidebar entry, disable it to remove both. Every result is a heuristic estimate from the notation data (not listening or manual transcription) and should be checked by ear; audio files are not supported."
+  }
+}
